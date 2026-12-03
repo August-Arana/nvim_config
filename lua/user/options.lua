@@ -6,8 +6,10 @@ vim.opt.tabstop    = 4
 vim.opt.expandtab  = true
 vim.opt.autoindent = true
 vim.opt.number = true
-vim.opt.relativenumber = true
 vim.opt.termguicolors = true
+-- Sin "~" en las líneas después del fin del archivo: el aviso "↓ N" de
+-- lua/user/morelines.lua avisa si quedan líneas abajo.
+vim.opt.fillchars:append({ eob = " " })
 vim.opt.mousemoveevent = true
 -- Clipboard unificado: y/d/p usan el CLIPBOARD del sistema ("+), y además
 -- cada yank se copia al PRIMARY ("*) para que el click medio pegue lo mismo.

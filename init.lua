@@ -6,6 +6,7 @@ require("user.options")
 require("user.liveserver")
 require("user.pdf")
 require("user.focus")
+require("user.morelines")
 require("claude")
 require("lsp")
 
