@@ -4,6 +4,7 @@ require("completions")
 require("user.keyMaps")
 require("user.options")
 require("user.liveserver")
+require("user.pdf")
 require("claude")
 require("lsp")
 
