@@ -28,8 +28,8 @@ aerial.setup({
     highlight_on_hover = true,
 })
 
--- Corrected lualine require (assuming standard installation)
-require("lualine").setup()
+-- Statusline (lualine, estilo pills) -> lua/statusline/init.lua
+require("statusline")
 
 require("toggleterm").setup({
     size = 20,
