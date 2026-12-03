@@ -14,6 +14,7 @@
 --   t : alternar imagen <-> texto (mantiene la página)
 --   i : modo nocturno on/off (se recuerda entre sesiones)
 --   o : abrir en el visor externo del sistema
+--   f : modo foco (esconde las barras de abajo, ver lua/user/focus.lua)
 --   q : cerrar el PDF
 
 local M = {}
@@ -38,6 +39,7 @@ local magick = vim.fn.executable("magick") == 1 and "magick" or "convert"
 ---@field mode "image"|"text"
 ---@field page_lines? integer[]  línea donde empieza cada página en modo texto
 ---@field maps string[]
+---@field shown? "image"|"text"  lo que hay dibujado ahora en el buffer
 
 ---@type table<integer, user.pdf.State>
 local state = {}
@@ -76,7 +78,8 @@ end
 ---@param extra? string
 local function status(buf, extra)
     local st = state[buf]
-    if not st or vim.api.nvim_get_current_buf() ~= buf then
+    -- con cmdheight=0 (modo foco) el mensaje taparía la página
+    if not st or vim.api.nvim_get_current_buf() ~= buf or vim.o.cmdheight == 0 then
         return
     end
     local tags = {}
@@ -209,6 +212,12 @@ local function common_maps(buf, st)
     map(buf, st, "o", function()
         vim.ui.open(st.file)
     end)
+    map(buf, st, "f", function()
+        require("user.focus").toggle()
+        vim.schedule(function()
+            status(buf) -- al salir del modo foco, volver a mostrar la página
+        end)
+    end)
     map(buf, st, "q", function()
         if Snacks and Snacks.bufdelete then
             Snacks.bufdelete(buf)
@@ -252,6 +261,7 @@ end
 
 local function render_text(buf, st)
     Snacks.image.placement.clean(buf)
+    st.shown = "text"
     if not st.page_lines then
         local res = vim.system({ "pdftotext", "-layout", st.file, "-" }, { text = true }):wait()
         if res.code ~= 0 then
@@ -282,11 +292,42 @@ local function render_text(buf, st)
     end
 end
 
-local function render_image(buf, st)
-    if vim.api.nvim_buf_line_count(buf) > 1 or vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] ~= "" then
-        Snacks.image.placement.clean(buf)
-        set_lines(buf, {}) -- venimos del modo texto
+--- Snacks dibuja la imagen anclada arriba a la izquierda, en `pos`. Antes de
+--- cada dibujado (también cuando cambia el tamaño de la ventana) calculamos el
+--- tamaño que va a tener y la llevamos al centro: líneas vacías arriba, espacios
+--- a la izquierda y `pos` apuntando a donde empieza.
+---@param buf integer
+---@param p snacks.image.Placement
+local function center(buf, p)
+    local wins = p:wins()
+    if #wins == 0 then
+        return
     end
+    local w, h = vim.o.columns, vim.o.lines
+    for _, win in ipairs(wins) do
+        w = math.min(w, vim.api.nvim_win_get_width(win))
+        h = math.min(h, vim.api.nvim_win_get_height(win))
+    end
+    local size = Snacks.image.util.fit(p.img.file, { width = w, height = h }, { info = p.img.info })
+    local top = math.max(0, math.floor((h - size.height) / 2))
+    local left = math.max(0, math.floor((w - size.width) / 2))
+    local lines = {}
+    for i = 1, top do
+        lines[i] = ""
+    end
+    lines[top + 1] = string.rep(" ", left)
+    if not vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), lines) then
+        set_lines(buf, lines)
+    end
+    p.opts.pos = { top + 1, left }
+end
+
+local function render_image(buf, st)
+    if st.shown == "text" then
+        Snacks.image.placement.clean(buf)
+        set_lines(buf, {})
+    end
+    st.shown = "image"
     local want, night = st.page, M.night
     local function stale()
         return not vim.api.nvim_buf_is_valid(buf) or st.mode ~= "image" or st.page ~= want or M.night ~= night
@@ -310,7 +351,13 @@ local function render_image(buf, st)
                 return
             end
             Snacks.image.placement.clean(buf)
-            Snacks.image.placement.new(buf, png, { conceal = true, auto_resize = true })
+            Snacks.image.placement.new(buf, png, {
+                conceal = true,
+                auto_resize = true,
+                on_update_pre = function(p)
+                    center(buf, p)
+                end,
+            })
             status(buf)
             -- preparar las vecinas para que pasar página sea instantáneo
             warm(st, want + 1)

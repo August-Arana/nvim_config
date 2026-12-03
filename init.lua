@@ -5,6 +5,7 @@ require("user.keyMaps")
 require("user.options")
 require("user.liveserver")
 require("user.pdf")
+require("user.focus")
 require("claude")
 require("lsp")
 
