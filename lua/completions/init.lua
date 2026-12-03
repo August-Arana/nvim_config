@@ -85,6 +85,7 @@ local source_names = {
     luasnip = "[Snippet]",
     buffer = "[Buffer]",
     path = "[Path]",
+    plsql = "[PL/SQL]",
 }
 
 -----------------------------------------------------------
@@ -210,6 +211,12 @@ cmp.setup({
             vim_item.menu =
                 source_names[entry.source.name]
                 or ("[" .. entry.source.name .. "]")
+
+            -- PL/SQL items say what they are: [tabla], [NUMBER(6)], [función]...
+            local data = entry.completion_item.data
+            if entry.source.name == "plsql" and type(data) == "table" and data.menu then
+                vim_item.menu = "[" .. data.menu .. "]"
+            end
 
             -- Don't let ridiculously long candidates destroy the UI
             local max_length = 50
@@ -419,3 +426,9 @@ cmp.setup.cmdline(":", {
         disallow_symbol_nonprefix_matching = false,
     },
 })
+
+-----------------------------------------------------------
+-- Oracle SQL / PL/SQL (Labo II): lua/completions/plsql/
+-----------------------------------------------------------
+
+require("completions.plsql").setup(cmp)
