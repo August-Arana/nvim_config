@@ -5,8 +5,9 @@
 -- imágenes (Alacritty), lo muestra como texto (pdftotext).
 --
 -- Modo imagen:
---   j / l / n / <Space> / <Right> / <Down> / <PageDown> : página siguiente
+--   j / l / n / <Right> / <Down> / <PageDown> : página siguiente
 --   k / h / p / <BS>    / <Left>  / <Up>   / <PageUp>   : página anterior
+--   (<Space> no pasa de página: queda libre como tecla leader, p. ej. <leader>z)
 --   gg : primera página        G : última      {N}G : ir a la página N
 -- Modo texto (navegación normal de vim, / para buscar):
 --   ]p / [p : página siguiente / anterior
@@ -234,7 +235,7 @@ local function image_maps(buf, st)
     local go_prev = function()
         goto_page(buf, st.page - 1)
     end
-    for _, k in ipairs({ "j", "l", "n", "<Space>", "<Right>", "<Down>", "<PageDown>" }) do
+    for _, k in ipairs({ "j", "l", "n", "<Right>", "<Down>", "<PageDown>" }) do
         map(buf, st, k, go_next)
     end
     for _, k in ipairs({ "k", "h", "p", "<BS>", "<Left>", "<Up>", "<PageUp>" }) do
