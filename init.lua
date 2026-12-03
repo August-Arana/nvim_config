@@ -3,6 +3,7 @@ require("formatter")
 require("completions")
 require("user.keyMaps")
 require("user.options")
+require("user.liveserver")
 require("claude")
 require("lsp")
 
