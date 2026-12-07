@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""sqlfluff wrapper for Oracle PL/SQL scripts written for SQL*Plus / SQLcl.
+
+sqlfluff can't parse SQL*Plus commands (SET SERVEROUTPUT ON, PROMPT, ...) nor
+&substitution variables. This hides them before calling sqlfluff and puts them
+back afterwards, keeping line numbers intact.
+
+    sqlfluff-plsql fix  < file.sql   # formatted file on stdout
+    sqlfluff-plsql lint < file.sql   # violations as JSON on stdout
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CONFIG = os.path.join(HERE, "plsql.sqlfluff")
+
+SQLPLUS = re.compile(
+    r"^\s*(set|prompt|pro|spool|accept|acc|define|def|undefine|undef|variable|var"
+    r"|exec|execute|show|sho|clear|cl|column|col|ttitle|btitle|break|compute"
+    r"|whenever|connect|conn|disconnect|disc|start|pause|host|rem|remark"
+    r"|print|timing|desc|describe)\b.*$|^\s*@@?.*$",
+    re.IGNORECASE,
+)
+MARK = "-- @@sqlplus@@ "
+AMP2, AMP1 = ":sqlplus_amp2_", ":sqlplus_amp1_"
+
+
+def mask(text):
+    out = []
+    for line in text.split("\n"):
+        if SQLPLUS.match(line):
+            out.append(MARK + line)
+        else:
+            line = re.sub(r"&&(\w)", AMP2 + r"\1", line)
+            line = re.sub(r"&(\w)", AMP1 + r"\1", line)
+            out.append(line)
+    return "\n".join(out)
+
+
+def unmask(text):
+    out = []
+    for line in text.split("\n"):
+        i = line.find(MARK)
+        if i != -1:
+            line = line[i + len(MARK):]
+        out.append(line.replace(AMP2, "&&").replace(AMP1, "&"))
+    return "\n".join(out)
+
+
+def sqlfluff():
+    exe = shutil.which("sqlfluff") or os.path.expanduser(
+        "~/.local/share/nvim/mason/bin/sqlfluff"
+    )
+    return exe
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "lint"
+    src = mask(sys.stdin.read())
+    base = [sqlfluff(), mode, "--config", CONFIG, "--disable-progress-bar"]
+    if mode == "fix":
+        # LT05 (line length) is only reported: its automatic reflow mangles
+        # SELECT ... INTO lists. Keep in sync with exclude_rules in the config.
+        extra = ["--exclude-rules", "ST02,AM04,LT09,LT05", "--quiet", "-"]
+        r = subprocess.run(base + extra, input=src, capture_output=True, text=True)
+        if not r.stdout.strip() or "unparsable" in r.stderr:
+            # sqlfluff leaves files with syntax errors untouched: say so.
+            sys.stderr.write(r.stderr or "sqlfluff produced no output\n")
+            return 1
+        sys.stdout.write(unmask(r.stdout))
+        return 0
+    r = subprocess.run(base + ["--format=json", "-"], input=src, capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

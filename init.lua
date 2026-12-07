@@ -1,5 +1,6 @@
 require("config.lazy")
 require("formatter")
+require("linter")
 require("completions")
 require("user.keyMaps")
 require("user.options")

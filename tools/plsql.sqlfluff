@@ -1,0 +1,26 @@
+# sqlfluff config for Oracle PL/SQL exercises (used by tools/sqlfluff-plsql).
+[sqlfluff]
+dialect = oracle
+max_line_length = 100
+# ST02 crashes on PL/SQL CASE statements (sqlfluff 4.4); AM04 (SELECT *) is
+# fine for exercises; LT09 splits short SELECT ... INTO lists one per line.
+exclude_rules = ST02, AM04, LT09
+large_file_skip_byte_limit = 0
+
+[sqlfluff:indentation]
+tab_space_size = 4
+indent_unit = space
+indented_then = False
+implicit_indents = allow
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = lower

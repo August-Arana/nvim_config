@@ -1,7 +1,19 @@
+-- Oracle PL/SQL: sqlfluff through a wrapper that hides SQL*Plus commands
+-- (SET SERVEROUTPUT ON, PROMPT, &vars...). Rules: tools/plsql.sqlfluff
+local plsqlfluff = vim.fn.stdpath("config") .. "/tools/sqlfluff-plsql"
+
 require("conform").setup({
+    formatters = {
+        plsqlfluff = {
+            command = plsqlfluff,
+            args = { "fix" },
+            stdin = true,
+        },
+    },
     formatters_by_ft = {
         lua = { "stylua" },
-        sql = { "sqlfluff" },
+        sql = { "plsqlfluff" },
+        plsql = { "plsqlfluff" },
         php = { "pretty-php" },
         json = { "fixjson" },
         -- Conform will run multiple formatters sequentially
