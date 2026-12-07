@@ -9,6 +9,12 @@
 --   k / h / p / <BS>    / <Left>  / <Up>   / <PageUp>   : página anterior
 --   (<Space> no pasa de página: queda libre como tecla leader, p. ej. <leader>z)
 --   gg : primera página        G : última      {N}G : ir a la página N
+--   Zoom (no cambia el tamaño de letra de la terminal: re-renderiza la zona visible
+--   a mayor resolución):
+--     + / =  : acercar      - : alejar      0 : página entera
+--     con zoom, h j k l / flechas mueven la vista; al pasar el borde de abajo (o de
+--     arriba) salta a la página siguiente (o anterior). n / p / PageDown / PageUp
+--     siguen cambiando de página.
 -- Modo texto (navegación normal de vim, / para buscar):
 --   ]p / [p : página siguiente / anterior
 -- Siempre:
@@ -23,6 +29,9 @@ local M = {}
 local uv = vim.uv
 local cache_root = vim.fn.stdpath("cache") .. "/pdf"
 local DPI = "150"
+local ZOOMS = { 1, 1.5, 2, 3, 4, 6 }
+local PAN = 0.4 -- cuánto se mueve la vista al hacer h/j/k/l (fracción de la vista)
+local MAX_DPI = 600
 
 -- Modo nocturno: invierte la luminosidad, rota el tono 180° para que los colores
 -- conserven su matiz (rojo sigue rojo) y mapea negro/blanco a los colores de
@@ -37,6 +46,10 @@ local magick = vim.fn.executable("magick") == 1 and "magick" or "convert"
 ---@field dir string     carpeta de caché con los PNG de cada página
 ---@field page integer
 ---@field pages integer
+---@field zoom number    1 = página entera; >1 = acercado
+---@field cx number      centro de la vista (0..1 de la página), solo con zoom
+---@field cy number
+---@field sizes? {w: number, h: number}[]  tamaño de cada página en puntos
 ---@field mode "image"|"text"
 ---@field page_lines? integer[]  línea donde empieza cada página en modo texto
 ---@field maps string[]
@@ -86,8 +99,13 @@ local function status(buf, extra)
     local tags = {}
     if st.mode == "text" then
         tags[#tags + 1] = "texto"
-    elseif M.night then
-        tags[#tags + 1] = "noche"
+    else
+        if st.zoom > 1 then
+            tags[#tags + 1] = ("zoom %s×"):format(st.zoom)
+        end
+        if M.night then
+            tags[#tags + 1] = "noche"
+        end
     end
     vim.api.nvim_echo({
         { " " .. vim.fn.fnamemodify(st.file, ":t"), "Title" },
@@ -127,26 +145,121 @@ local function produce(out, cmd, tmp, cb)
     end))
 end
 
+--- Aplica el modo nocturno a `png` (si corresponde) y llama a cb con el resultado.
+local function nightify(png, base, cb)
+    if not M.night then
+        return cb(png)
+    end
+    local dark, tmp = base .. "-night.png", base .. "-night.tmp.png"
+    produce(dark, {
+        magick, png, "-negate", "-modulate", "100,100,0",
+        "+level-colors", NIGHT.bg .. "," .. NIGHT.fg, tmp,
+    }, tmp, cb)
+end
+
 --- PNG de una página (normal o nocturno, según M.night), con caché.
 ---@param cb? fun(png?: string)
 local function page_png(st, page, cb)
     cb = cb or function() end
     vim.fn.mkdir(st.dir, "p")
     local base = ("%s/p%d"):format(st.dir, page)
-    local night = M.night
     produce(base .. ".png", {
         "pdftoppm", "-f", tostring(page), "-l", tostring(page),
         "-png", "-r", DPI, "-singlefile", st.file, base .. ".tmp",
     }, base .. ".tmp.png", function(png)
-        if not png or not night then
-            return cb(png)
+        if not png then
+            return cb(nil)
         end
-        local dark, tmp = base .. "-night.png", base .. "-night.tmp.png"
-        produce(dark, {
-            magick, png, "-negate", "-modulate", "100,100,0",
-            "+level-colors", NIGHT.bg .. "," .. NIGHT.fg, tmp,
-        }, tmp, cb)
+        nightify(png, base, cb)
     end)
+end
+
+-- Zoom -----------------------------------------------------------------------
+
+--- Tamaños (en puntos) de todas las páginas, con una sola llamada a pdfinfo.
+local function page_sizes(st)
+    if st.sizes then
+        return st.sizes
+    end
+    local sizes = {}
+    local out = vim.fn.system({ "pdfinfo", "-f", "1", "-l", tostring(st.pages), st.file })
+    for line in out:gmatch("[^\n]+") do
+        local n, w, h = line:match("^Page%s+(%d+)%s+size:%s+([%d%.]+)%s+x%s+([%d%.]+)")
+        if n then
+            sizes[tonumber(n)] = { w = tonumber(w), h = tonumber(h) }
+        end
+        local rn, rot = line:match("^Page%s+(%d+)%s+rot:%s+(%d+)")
+        if rn and (tonumber(rot) == 90 or tonumber(rot) == 270) then
+            local sz = sizes[tonumber(rn)]
+            if sz then
+                sz.w, sz.h = sz.h, sz.w
+            end
+        end
+    end
+    st.sizes = sizes
+    return sizes
+end
+
+--- Tamaño en píxeles de la ventana donde se dibuja la página.
+local function window_px()
+    local win = vim.api.nvim_get_current_win()
+    local term = Snacks.image.terminal.size()
+    return vim.api.nvim_win_get_width(win) * term.cell_width, vim.api.nvim_win_get_height(win) * term.cell_height
+end
+
+--- Región visible (en fracciones de la página) para el zoom y centro actuales.
+---@return {x: number, y: number, w: number, h: number, scale: number}
+local function view_rect(st, page)
+    local sz = page_sizes(st)[page] or { w = 595, h = 842 }
+    local ww, wh = window_px()
+    local s = math.min(ww / sz.w, wh / sz.h) * st.zoom -- píxeles de terminal por punto
+    local vw = math.min(1, ww / (s * sz.w))
+    local vh = math.min(1, wh / (s * sz.h))
+    local x = math.max(0, math.min(1 - vw, st.cx - vw / 2))
+    local y = math.max(0, math.min(1 - vh, st.cy - vh / 2))
+    return { x = x, y = y, w = vw, h = vh, scale = s }
+end
+
+--- PNG de la región visible a resolución suficiente para que se vea nítida.
+--- Se le fija una densidad baja (72) para que Snacks la considere más grande que
+--- la ventana y la reduzca para encajar (Snacks nunca agranda imágenes chicas).
+local function zoom_png(st, page, cb)
+    local sz = page_sizes(st)[page] or { w = 595, h = 842 }
+    local r = view_rect(st, page)
+    local dpi = math.max(72, math.min(MAX_DPI, math.floor(r.scale * 72 + 0.5)))
+    local pxw, pxh = sz.w * dpi / 72, sz.h * dpi / 72
+    local x, y = math.floor(r.x * pxw + 0.5), math.floor(r.y * pxh + 0.5)
+    local w, h = math.max(1, math.floor(r.w * pxw + 0.5)), math.max(1, math.floor(r.h * pxh + 0.5))
+    local zdir = st.dir .. "/zoom"
+    vim.fn.mkdir(zdir, "p")
+    local base = ("%s/p%d-%d-%d_%d_%d_%d"):format(zdir, page, dpi, x, y, w, h)
+    local raw = base .. "-raw.png"
+    produce(raw, {
+        "pdftoppm", "-f", tostring(page), "-l", tostring(page), "-png", "-r", tostring(dpi),
+        "-x", tostring(x), "-y", tostring(y), "-W", tostring(w), "-H", tostring(h),
+        "-singlefile", st.file, base .. "-raw.tmp",
+    }, base .. "-raw.tmp.png", function(png)
+        if not png then
+            return cb(nil)
+        end
+        local fixed = base .. ".png"
+        produce(fixed, { magick, png, "-units", "PixelsPerInch", "-density", "72", base .. ".tmp.png" },
+            base .. ".tmp.png", function(f)
+                if not f then
+                    return cb(nil)
+                end
+                nightify(f, base, cb)
+            end)
+    end)
+end
+
+--- PNG de lo que hay que mostrar ahora: la página entera o la región con zoom.
+local function view_png(st, page, cb)
+    if st.zoom > 1 then
+        zoom_png(st, page, cb)
+    else
+        page_png(st, page, cb)
+    end
 end
 
 --- Deja la página lista también en Snacks (identify, envío a la terminal), para
@@ -191,6 +304,7 @@ local function goto_page(buf, page)
         return status(buf)
     end
     st.page = page
+    st.cy = 0 -- con zoom, empezar arriba de la página nueva
     render(buf)
 end
 
@@ -228,6 +342,50 @@ local function common_maps(buf, st)
     end)
 end
 
+--- Mover la vista con zoom. dx/dy en múltiplos de PAN; al pasar el borde de
+--- abajo/arriba cambia de página.
+local function pan(buf, dx, dy)
+    local st = state[buf]
+    local r = view_rect(st, st.page)
+    if dy ~= 0 then
+        local at_edge = (dy > 0 and r.y + r.h >= 1 - 1e-6) or (dy < 0 and r.y <= 1e-6)
+        if at_edge then
+            if (dy > 0 and st.page >= st.pages) or (dy < 0 and st.page <= 1) then
+                return
+            end
+            st.page = st.page + (dy > 0 and 1 or -1)
+            st.cy = dy > 0 and 0 or 1
+            return render(buf)
+        end
+    end
+    st.cx = r.x + r.w / 2 + dx * PAN * r.w
+    st.cy = r.y + r.h / 2 + dy * PAN * r.h
+    render(buf)
+end
+
+local function set_zoom(buf, z)
+    local st = state[buf]
+    if z == st.zoom then
+        return
+    end
+    if z > 1 and st.zoom == 1 then
+        st.cx, st.cy = 0.5, 0.5
+    end
+    st.zoom = z
+    render(buf)
+end
+
+local function zoom_step(buf, dir)
+    local st = state[buf]
+    local idx = 1
+    for i, z in ipairs(ZOOMS) do
+        if z <= st.zoom then
+            idx = i
+        end
+    end
+    set_zoom(buf, ZOOMS[math.max(1, math.min(#ZOOMS, idx + dir))])
+end
+
 local function image_maps(buf, st)
     local go_next = function()
         goto_page(buf, st.page + 1)
@@ -235,12 +393,50 @@ local function image_maps(buf, st)
     local go_prev = function()
         goto_page(buf, st.page - 1)
     end
-    for _, k in ipairs({ "j", "l", "n", "<Right>", "<Down>", "<PageDown>" }) do
+    -- con zoom h/j/k/l mueven la vista; sin zoom cambian de página
+    local function dir(zoom_fn, page_fn)
+        return function()
+            if st.zoom > 1 then
+                zoom_fn()
+            else
+                page_fn()
+            end
+        end
+    end
+    local function p(dx, dy)
+        return function()
+            pan(buf, dx, dy)
+        end
+    end
+    for _, k in ipairs({ "n", "<PageDown>" }) do
         map(buf, st, k, go_next)
     end
-    for _, k in ipairs({ "k", "h", "p", "<BS>", "<Left>", "<Up>", "<PageUp>" }) do
+    for _, k in ipairs({ "p", "<BS>", "<PageUp>" }) do
         map(buf, st, k, go_prev)
     end
+    for _, k in ipairs({ "j", "<Down>" }) do
+        map(buf, st, k, dir(p(0, 1), go_next))
+    end
+    for _, k in ipairs({ "k", "<Up>" }) do
+        map(buf, st, k, dir(p(0, -1), go_prev))
+    end
+    for _, k in ipairs({ "l", "<Right>" }) do
+        map(buf, st, k, dir(p(1, 0), go_next))
+    end
+    for _, k in ipairs({ "h", "<Left>" }) do
+        map(buf, st, k, dir(p(-1, 0), go_prev))
+    end
+    for _, k in ipairs({ "+", "=" }) do
+        map(buf, st, k, function()
+            zoom_step(buf, 1)
+        end)
+    end
+    map(buf, st, "-", function()
+        zoom_step(buf, -1)
+    end)
+    map(buf, st, "0", function()
+        set_zoom(buf, 1)
+    end)
     map(buf, st, "gg", function()
         goto_page(buf, 1)
     end)
@@ -329,12 +525,18 @@ local function render_image(buf, st)
         set_lines(buf, {})
     end
     st.shown = "image"
-    local want, night = st.page, M.night
+    local want, night, zoom, cx, cy = st.page, M.night, st.zoom, st.cx, st.cy
     local function stale()
-        return not vim.api.nvim_buf_is_valid(buf) or st.mode ~= "image" or st.page ~= want or M.night ~= night
+        return not vim.api.nvim_buf_is_valid(buf)
+            or st.mode ~= "image"
+            or st.page ~= want
+            or M.night ~= night
+            or st.zoom ~= zoom
+            or st.cx ~= cx
+            or st.cy ~= cy
     end
     status(buf, "cargando…")
-    page_png(st, want, function(png)
+    view_png(st, want, function(png)
         if stale() or not png then
             return
         end
@@ -361,8 +563,10 @@ local function render_image(buf, st)
             })
             status(buf)
             -- preparar las vecinas para que pasar página sea instantáneo
-            warm(st, want + 1)
-            warm(st, want - 1)
+            if st.zoom == 1 then
+                warm(st, want + 1)
+                warm(st, want - 1)
+            end
         end
         if img:ready() or img:failed() then
             return show()
@@ -430,6 +634,9 @@ function M.open(buf, file)
         dir = cache_dir(file),
         page = prev and prev.page or 1,
         pages = page_count(file),
+        zoom = prev and prev.zoom or 1,
+        cx = prev and prev.cx or 0.5,
+        cy = prev and prev.cy or 0.5,
         mode = prev and prev.mode or (can_show_images() and "image" or "text"),
         maps = prev and prev.maps or {},
     }
@@ -467,6 +674,41 @@ function M.setup()
             vim.schedule(function()
                 status(ev.buf)
             end)
+        end,
+    })
+    -- Snacks esconde la imagen cuando el buffer deja de verse (otra pestaña, otro
+    -- buffer en la ventana) y no la vuelve a mostrar. Al volver a ver el PDF se
+    -- redibuja la página (desde la caché, es instantáneo).
+    local redraw = assert(uv.new_timer())
+    vim.api.nvim_create_autocmd({ "TabEnter", "BufWinEnter", "WinEnter", "BufEnter", "FocusGained" }, {
+        group = group,
+        callback = function()
+            redraw:stop()
+            redraw:start(30, 0, vim.schedule_wrap(function()
+                local buf = vim.api.nvim_get_current_buf()
+                local st = state[buf]
+                if st and st.mode == "image" and st.shown == "image" then
+                    render_image(buf, st)
+                end
+            end))
+        end,
+    })
+    -- el recorte con zoom depende del tamaño de la ventana (p. ej. al entrar o
+    -- salir del modo foco): volver a dibujarlo
+    local timer = assert(uv.new_timer())
+    local function rerender_zoomed()
+        for buf, st in pairs(state) do
+            if st.zoom > 1 and st.mode == "image" and vim.api.nvim_buf_is_valid(buf)
+                and #vim.fn.win_findbuf(buf) > 0 then
+                render_image(buf, st)
+            end
+        end
+    end
+    vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
+        group = group,
+        callback = function()
+            timer:stop()
+            timer:start(120, 0, vim.schedule_wrap(rerender_zoomed))
         end,
     })
     vim.api.nvim_create_autocmd("BufWipeout", {
